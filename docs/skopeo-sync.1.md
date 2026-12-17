@@ -19,6 +19,7 @@ Available _source_ transports:
  - _dir_ (i.e. `--src dir`): _source_ is a local directory path (e.g.: `/media/usb/`). Refer to skopeo(1) **dir:**_path_ for the local image format.
  - _yaml_ (i.e. `--src yaml`): _source_ is local YAML file path.
  The YAML file should specify the list of images copied from different container registries (local directories are not supported). Refer to EXAMPLES for the file format.
+ If the file contains an invalid repository name, image reference or tag filter, skopeo exits with an error before copying any images, even with `--keep-going`.
 
 Available _destination_ transports:
  - _docker_ (i.e. `--dest docker`): _destination_ is a container registry (e.g.: `my-registry.local.lan`).

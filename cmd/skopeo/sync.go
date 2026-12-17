@@ -302,8 +302,7 @@ func imagesToCopyFromRegistry(registryName string, cfg registrySyncConfig, sourc
 		repoLogger := slog.With("repo", imageName, "registry", registryName)
 		repoRef, err := parseRepositoryReference(fmt.Sprintf("%s/%s", registryName, imageName))
 		if err != nil {
-			repoLogger.Error("Error parsing repository name, skipping", "err", err)
-			continue
+			return nil, fmt.Errorf("parsing repository name %q: %w", imageName, err)
 		}
 
 		repoLogger.Info("Processing repo")
@@ -311,28 +310,22 @@ func imagesToCopyFromRegistry(registryName string, cfg registrySyncConfig, sourc
 		var sourceReferences []types.ImageReference
 		if len(refs) != 0 {
 			for _, ref := range refs {
-				tagLogger := slog.With("ref", ref)
 				var named reference.Named
 				// first try as digest
-				if d, err := digest.Parse(ref); err == nil {
+				d, err := digest.Parse(ref)
+				if err == nil {
 					named, err = reference.WithDigest(repoRef, d)
-					if err != nil {
-						tagLogger.Error("Error processing ref, skipping", "err", err)
-						continue
-					}
 				} else {
-					tagLogger.Debug("Ref was not a digest, trying as a tag", "err", err)
+					slog.Debug("Ref was not a digest, trying as a tag", "ref", ref, "err", err)
 					named, err = reference.WithTag(repoRef, ref)
-					if err != nil {
-						tagLogger.Error("Error parsing ref, skipping", "err", err)
-						continue
-					}
+				}
+				if err != nil {
+					return nil, fmt.Errorf("parsing reference %q for repository %q: %w", ref, imageName, err)
 				}
 
 				imageRef, err := docker.NewReference(named)
 				if err != nil {
-					tagLogger.Error("Error processing ref, skipping", "err", err)
-					continue
+					return nil, fmt.Errorf("creating image reference %q: %w", named, err)
 				}
 				sourceReferences = append(sourceReferences, imageRef)
 			}
@@ -359,22 +352,26 @@ func imagesToCopyFromRegistry(registryName string, cfg registrySyncConfig, sourc
 	{
 		filterCollection, err := tagRegexFilterCollection(cfg.ImagesByTagRegex)
 		if err != nil {
-			slog.Error(err.Error())
-		} else {
-			additionalRepoDescList := filterSourceReferences(serverCtx, registryName, filterCollection)
-			repoDescList = append(repoDescList, additionalRepoDescList...)
+			return nil, err
 		}
+		additionalRepoDescList, err := filterSourceReferences(serverCtx, registryName, filterCollection)
+		if err != nil {
+			return nil, err
+		}
+		repoDescList = append(repoDescList, additionalRepoDescList...)
 	}
 
 	// include repository descriptors for cfg.ImagesBySemver
 	{
 		filterCollection, err := semverFilterCollection(cfg.ImagesBySemver)
 		if err != nil {
-			slog.Error(err.Error())
-		} else {
-			additionalRepoDescList := filterSourceReferences(serverCtx, registryName, filterCollection)
-			repoDescList = append(repoDescList, additionalRepoDescList...)
+			return nil, err
 		}
+		additionalRepoDescList, err := filterSourceReferences(serverCtx, registryName, filterCollection)
+		if err != nil {
+			return nil, err
+		}
+		repoDescList = append(repoDescList, additionalRepoDescList...)
 	}
 
 	return repoDescList, nil
@@ -389,16 +386,15 @@ type filterCollection map[string]filterFunc
 
 // filterSourceReferences lists tags for images specified in the collection and
 // filters them using assigned filter functions.
-// It returns a list of repoDescriptors.
-func filterSourceReferences(sys *types.SystemContext, registryName string, collection filterCollection) []repoDescriptor {
+// Invalid repository names are fatal, but repositories whose tags cannot be listed are skipped.
+func filterSourceReferences(sys *types.SystemContext, registryName string, collection filterCollection) ([]repoDescriptor, error) {
 	var repoDescList []repoDescriptor
 	for repoName, filter := range collection {
 		logger := slog.With("repo", repoName, "registry", registryName)
 
 		repoRef, err := parseRepositoryReference(fmt.Sprintf("%s/%s", registryName, repoName))
 		if err != nil {
-			logger.Error("Error parsing repository name, skipping", "err", err)
-			continue
+			return nil, fmt.Errorf("parsing repository name %q: %w", repoName, err)
 		}
 
 		logger.Info("Processing repo")
@@ -429,7 +425,7 @@ func filterSourceReferences(sys *types.SystemContext, registryName string, colle
 			Context:   sys,
 		})
 	}
-	return repoDescList
+	return repoDescList, nil
 }
 
 // tagRegexFilterCollection converts a map of (repository name, tag regex) pairs
@@ -441,7 +437,7 @@ func tagRegexFilterCollection(collection map[string]string) (filterCollection, e
 	for repoName, tagRegex := range collection {
 		pattern, err := regexp.Compile(tagRegex)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("parsing tag regex for repository %q: %w", repoName, err)
 		}
 
 		f := func(logger *slog.Logger, sourceReference types.ImageReference) bool {
@@ -467,7 +463,7 @@ func semverFilterCollection(collection map[string]string) (filterCollection, err
 	for repoName, constraintString := range collection {
 		constraint, err := semver.NewConstraint(constraintString)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("parsing semver constraint for repository %q: %w", repoName, err)
 		}
 
 		f := func(logger *slog.Logger, sourceReference types.ImageReference) bool {

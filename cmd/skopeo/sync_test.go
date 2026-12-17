@@ -61,6 +61,31 @@ func TestSync(t *testing.T) {
 	// Actual feature tests exist in integration and systemtest
 }
 
+func TestImagesToCopyFromRegistry(t *testing.T) {
+	for _, cfg := range []registrySyncConfig{
+		{Images: map[string][]string{"invalid name": {"latest"}}},
+		{Images: map[string][]string{"repo:latest": {"v1"}}},
+		{Images: map[string][]string{"repo": {"latest", "v{REDIS_VERSION}"}}},
+		{ImagesByTagRegex: map[string]string{"repo": "["}},
+		{ImagesBySemver: map[string]string{"repo": "invalid"}},
+		{ImagesByTagRegex: map[string]string{"invalid name": ".*"}},
+		{ImagesBySemver: map[string]string{"invalid name": ">=1"}},
+	} {
+		descs, err := imagesToCopyFromRegistry("example.com", cfg, types.SystemContext{})
+		assert.Error(t, err, "%#v", cfg)
+		assert.Empty(t, descs, "%#v", cfg)
+	}
+
+	const digest = "sha256:0000000000000000000000000000000011111111111111111111111111111111"
+	cfg := registrySyncConfig{Images: map[string][]string{"repo": {"latest", digest}}}
+	descs, err := imagesToCopyFromRegistry("example.com", cfg, types.SystemContext{})
+	require.NoError(t, err)
+	require.Len(t, descs, 1)
+	require.Len(t, descs[0].ImageRefs, 2)
+	assert.Equal(t, "example.com/repo:latest", descs[0].ImageRefs[0].DockerReference().String())
+	assert.Equal(t, "example.com/repo@"+digest, descs[0].ImageRefs[1].DockerReference().String())
+}
+
 // TestSyncTLSPrecedence validates the interactions of tls-verify in YAML and --src-tls-verify in the CLI.
 func TestSyncTLSPrecedence(t *testing.T) {
 	for _, tt := range []struct {
